@@ -88,7 +88,7 @@ void vSPITask(void *pvParameters) {
     spi_transaction_t transmit;
     
     std::memset(&transmit, 0, sizeof(transmit));
-    transmit.length = 14*8; // Size of the message in bits
+    transmit.length = 14*8; 
     transmit.rx_buffer = rx_buffer;
     transmit.tx_buffer = nullptr;
 

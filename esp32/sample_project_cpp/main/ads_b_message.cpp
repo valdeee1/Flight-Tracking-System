@@ -2,8 +2,6 @@
 #include <cmath>
 #include <algorithm>
 
-#define M_PI 3.14159265358979323846
-
 // Example 8d461f9b69a9936aef8f984e1b9a
 
 
@@ -28,6 +26,7 @@ ADS_B_Message::ADS_B_Message(const uint8_t raw_bytes[14])
         if((type_code >= 9 && type_code <= 18) || (type_code >= 20 && type_code <= 22)) {
 
             has_position_data = true;
+            altitude = calculateAltitude(raw_bytes);
             is_odd = ((raw_bytes[6] >> 2) & 0b00000001) != 0;
 
             lat_cpr = ((static_cast<uint32_t>(raw_bytes[6]) & 0b00000011) << 15) |
@@ -38,7 +37,12 @@ ADS_B_Message::ADS_B_Message(const uint8_t raw_bytes[14])
             (static_cast<uint32_t>(raw_bytes[9]) << 8)                |
             static_cast<uint32_t>(raw_bytes[10]);
 
-        } else {
+        } else if(type_code <= 1 && type_code <= 4)
+        {
+            has_callsign = true;
+            decodeCallsign(raw_bytes);
+        }
+        else {
             has_position_data = false;
         }
     } else {
@@ -91,16 +95,16 @@ double ADS_B_Message::calculateLongitude(uint32_t lonCprOdd, uint32_t lonCprEven
     }
     else {
         constexpr double NZ = 15.0;
-        constexpr double DEG2RAD = M_PI / 180.0;
+        constexpr double DEG2RAD = PI / 180.0;
 
-        double num = 1.0 - std::cos(M_PI / (2.0 * NZ));
+        double num = 1.0 - std::cos(PI / (2.0 * NZ));
         double den = std::pow(std::cos(DEG2RAD * std::abs(latitude)), 2);
         double val = 1.0 - (num / den);
 
         if (val < -1.0) val = -1.0;
         if (val > 1.0) val = 1.0;
 
-        nl = static_cast<int>(std::floor((2.0 * M_PI) / std::acos(val)));
+        nl = static_cast<int>(std::floor((2.0 * PI) / std::acos(val)));
     }
 
     // Calculate the number of longitude zones (ni) based on NL
@@ -158,4 +162,53 @@ uint32_t ADS_B_Message::calculateCRC(const uint8_t raw_bytes[14])
         }
     }
     return crc & 0x00FFFFFF;
+}
+
+void ADS_B_Message::decodeCallsign(const uint8_t raw_bytes[14])
+{
+    static constexpr char CHARSET[65] =
+        "#ABCDEFGHIJKLMNOPQRSTUVWXYZ#####"  // 0..31
+        " ###############0123456789######"; // 32..63
+
+    // Pakataan tavut 5..10 (48 bittiä) yhdeksi 64-bittiseksi luvuksi
+    uint64_t data = 0;
+    for (int i = 5; i <= 10; ++i) {
+        data = (data << 8) | raw_bytes[i];
+    }
+
+    // Puretaan 8 merkkiä (6 bittiä kerrallaan vasemmalta oikealle)
+    for (int i = 0; i < 8; ++i) {
+        uint8_t char_index = (data >> (42 - i * 6)) & 0x3F;
+        callsign[i] = CHARSET[char_index];
+    }
+    callsign[8] = '\0';
+
+    // Siivotaan lopun välilyönnit pois (esim. "FIN123  " -> "FIN123")
+    for (int i = 7; i >= 0; --i) {
+        if (callsign[i] == ' ') {
+            callsign[i] = '\0';
+        } else {
+            break;
+        }
+    }
+}
+
+int32_t ADS_B_Message::calculateAltitude(const uint8_t raw_bytes[14])
+{
+    uint32_t altitude_bits = (static_cast<uint16_t>(raw_bytes[5]) << 4) | ((raw_bytes[6] >> 4) & 0b00001111);
+    if(altitude_bits == 0)
+    {
+        return -1; // Altitude not available
+    }
+
+    bool q_bit = (altitude_bits & 0x0010) != 0;
+
+    if(q_bit)
+    {
+        uint32_t n = ((altitude_bits & 0x0FE0) >> 1) | (altitude_bits & 0x000F);
+        return static_cast<int32_t>((n * 25 -1000) * 0.3048); // Feet to meters converted
+    }
+
+    return -1; // Gillham-encoded
+
 }

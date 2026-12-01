@@ -1,6 +1,9 @@
+#include <cstring>
 #include "aircraft_tracker.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+
+AircraftTracker::AircraftTracker(){}
 
 void AircraftTracker::addOrUpdateAircraft(const ADS_B_Message& message)
 {
@@ -38,9 +41,19 @@ void AircraftTracker::addOrUpdateAircraft(const ADS_B_Message& message)
 
     target->last_update_time_ms = esp_timer_get_time() / 1000;
 
+    if(message.hasCallsign())
+    {
+        std::memcpy(target->callsign, message.getCallsign(), sizeof(target->callsign));
+
+    }
+
     if (message.hasPositionData())
     {   
-        if (message.getIsOdd())
+        if(message.getAltitude() > 0)
+        {
+            target->altitude = message.getAltitude();
+        }
+        if (message.getIsOdd() == true)
         {
             target->odd_lat_cpr = message.getLatCpr();
             target->odd_lon_cpr = message.getLonCpr();
@@ -92,3 +105,4 @@ void AircraftTracker::deleteInActiveAircraft()
         }
     }
 }
+

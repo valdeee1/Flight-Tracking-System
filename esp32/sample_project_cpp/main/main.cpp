@@ -40,8 +40,7 @@ static void IRAM_ATTR spi_irq_handler(void* arg) {
 extern "C" void app_main(void)
 {
     initSPIAndInterrupts();
-
-
+    
     xTaskCreatePinnedToCore(
         vParsingTask,
         "Parsing_Task",

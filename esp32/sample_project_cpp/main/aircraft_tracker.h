@@ -4,10 +4,10 @@
 #include <array>
 #include "ads_b_message.h"
 
-class AircraftTracker : public ADS_B_Message
+class AircraftTracker
 {
 public:
-    explicit AircraftTracker();
+    AircraftTracker();
     void addOrUpdateAircraft(const ADS_B_Message& message);
     void deleteAircraft(uint32_t icao);
     void deleteInActiveAircraft();
@@ -22,6 +22,7 @@ private:
         uint32_t even_lon_cpr = 0;
         uint32_t odd_lat_cpr = 0;
         uint32_t odd_lon_cpr = 0;
+        int32_t altitude = 0;
 
         bool has_even = false;
         bool has_odd = false;

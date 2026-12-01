@@ -2,7 +2,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "driver/gpio.h"
-#include "driver/spi_master.h"
+#include "driver/spi_slave.h"
+#include "freertos/queue.h"
 #include "esp_log.h"
 #include <string>
 #include <cmath>
@@ -20,40 +21,34 @@ constexpr gpio_num_t SPI_MISO_PIN = GPIO_NUM_19;
 constexpr gpio_num_t SPI_MOSI_PIN = GPIO_NUM_23;
 constexpr gpio_num_t SPI_SCK_PIN = GPIO_NUM_18;
 constexpr gpio_num_t SPI_CS_PIN = GPIO_NUM_5;
-constexpr gpio_num_t SPI_IRQ_PIN = GPIO_NUM_4;
+
+constexpr size_t ADS_B_MESSAGE_LENGTH = 14;
 
 static TaskHandle_t spi_task_handle = nullptr;
-static spi_device_handle_t spi_handle = nullptr;
 
-QueueHandle_t spi_queue = xQueueCreate(10, sizeof(uint8_t[14]));
-
-static void IRAM_ATTR spi_irq_handler(void* arg) {
-    BaseType_t xHigherPriorityTaskWoken = pdFALSE;
-    // Notify the SPI task that an interrupt has occurred
-    vTaskNotifyGiveFromISR(spi_task_handle, &xHigherPriorityTaskWoken);
-    portYIELD_FROM_ISR(xHigherPriorityTaskWoken);
-
-}
+QueueHandle_t spi_queue = nullptr;
 
 // Example 8d461f9b69a9936aef8f984e1b9a
 
 extern "C" void app_main(void)
 {
     initSPIAndInterrupts();
-    
+
+    spi_queue = xQueueCreate(32, sizeof(uint8_t[14]));
+
     xTaskCreatePinnedToCore(
         vParsingTask,
         "Parsing_Task",
-        2048,
+        8192,
         nullptr,
-        5,
+        1,
         NULL,
         1
     );
     xTaskCreatePinnedToCore(
         vSPITask,       // 1. Osoitin taskin funktioon (nimi)
         "SPI_Task",     // 2. Debug-nimi taskille
-        2048,           // 3. Pinon koko tavuina
+        4096,           // 3. Pinon koko tavuina
         nullptr,        // 4. Taskille välitettävä parametri
         5,              // 5. Prioriteetti
         &spi_task_handle,// 6. Taskin kahva
@@ -82,20 +77,20 @@ void vParsingTask(void *pvParameters) {
 
 void vSPITask(void *pvParameters) {
 
-    uint8_t rx_buffer[14] = {0}; 
 
-    spi_transaction_t transmit;
-    
-    std::memset(&transmit, 0, sizeof(transmit));
-    transmit.length = 14*8; 
+    alignas(4) uint8_t rx_buffer[16] = {0}; 
+
+    spi_slave_transaction_t transmit = {};
+
+    transmit.length = sizeof(rx_buffer) * 8; 
     transmit.rx_buffer = rx_buffer;
     transmit.tx_buffer = nullptr;
 
     while(true)
     {
-        ulTaskNotifyTake(pdTRUE, 0);
+        std::memset(rx_buffer, 0, sizeof(rx_buffer));
 
-        esp_err_t ret = spi_device_polling_transmit(spi_handle, &transmit);
+        esp_err_t ret = spi_slave_transmit(SPI3_HOST, &transmit, portMAX_DELAY);
 
         if(ret == ESP_OK)
         {
@@ -105,7 +100,7 @@ void vSPITask(void *pvParameters) {
                      rx_buffer[8], rx_buffer[9], rx_buffer[10], rx_buffer[11],
                      rx_buffer[12], rx_buffer[13]);
 
-            xQueueSend(spi_queue, &rx_buffer, portMAX_DELAY);
+            xQueueSend(spi_queue, rx_buffer, portMAX_DELAY);
             
         } else {
             ESP_LOGE(TAG, "SPI ERROR: %s", esp_err_to_name(ret));
@@ -113,42 +108,30 @@ void vSPITask(void *pvParameters) {
     }
 }
 
-void initSPIAndInterrupts() {
+void initSPIAndInterrupts()
+{
 
-    /*
-    
-    TODO muuta master arkkitehtuuri slaveksi
-
-    */
     spi_bus_config_t buscfg = {};
     buscfg.miso_io_num = SPI_MISO_PIN;
     buscfg.mosi_io_num = SPI_MOSI_PIN;
     buscfg.sclk_io_num = SPI_SCK_PIN;
     buscfg.quadwp_io_num = -1; 
     buscfg.quadhd_io_num = -1; 
-    buscfg.max_transfer_sz = 0; 
+    buscfg.max_transfer_sz = 64; 
 
-    ESP_ERROR_CHECK(spi_bus_initialize(SPI3_HOST, &buscfg, SPI_DMA_CH_AUTO));
+    ESP_ERROR_CHECK(spi_bus_initialize(SPI3_HOST, &buscfg, SPI_DMA_DISABLED));
 
-    spi_device_interface_config_t devcfg = {};
-    devcfg.clock_speed_hz = 10 * 1000 * 1000; 
-    devcfg.mode = 0; // SPI mode 0
+    spi_slave_interface_config_t devcfg = {};
+    devcfg.mode = 0; 
     devcfg.spics_io_num = SPI_CS_PIN;
-    devcfg.queue_size = 1;
+    devcfg.queue_size = 4;
+    devcfg.flags = 0;
+    devcfg.post_setup_cb = nullptr;
+    devcfg.post_trans_cb = nullptr;
 
-    // Initialize the SPI bus
+    gpio_set_pull_mode(SPI_SCK_PIN, GPIO_PULLUP_ONLY);
+    gpio_set_pull_mode(SPI_CS_PIN, GPIO_PULLUP_ONLY);
 
     // Add the device to the SPI bus
-    ESP_ERROR_CHECK(spi_bus_add_device(SPI3_HOST, &devcfg, &spi_handle));
-
-    // Initializes interrupt pin for spi
-    gpio_config_t io_conf = {};
-    io_conf.intr_type = GPIO_INTR_POSEDGE;
-    io_conf.pin_bit_mask = 1ULL << SPI_IRQ_PIN;
-    io_conf.mode = GPIO_MODE_INPUT;
-    io_conf.pull_down_en = GPIO_PULLDOWN_ENABLE;
-    ESP_ERROR_CHECK(gpio_config(&io_conf));
-
-    ESP_ERROR_CHECK(gpio_install_isr_service(0));
-    ESP_ERROR_CHECK(gpio_isr_handler_add(SPI_IRQ_PIN, spi_irq_handler, NULL));
+    ESP_ERROR_CHECK(spi_slave_initialize(SPI3_HOST, &buscfg, &devcfg, SPI_DMA_DISABLED));
 }
